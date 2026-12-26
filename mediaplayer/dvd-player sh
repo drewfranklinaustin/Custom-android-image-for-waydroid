@@ -1,0 +1,29 @@
+val libVlc = LibVLC(this, arrayListOf("--dvdnav-menu", "--aout=opensles"))
+val mediaPlayer = MediaPlayer(libVlc).apply {
+    attachViews(vlcVideoLayout, null, false, false)
+}
+
+// Point to an .ISO file or mounted VIDEO_TS directory inside Waydroid storage
+val dvdUri = Uri.parse("dvd:///sdcard/Movies/my_dvd.iso")
+Media(libVlc, dvdUri).apply {
+    mediaPlayer.media = this
+    release()
+}
+mediaPlayer.play()
+
+// Forward TV D-pad arrows to DVD menu navigation
+override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+    val nav = when (keyCode) {
+        KeyEvent.KEYCODE_DPAD_UP -> MediaPlayer.Navigate.Up
+        KeyEvent.KEYCODE_DPAD_DOWN -> MediaPlayer.Navigate.Down
+        KeyEvent.KEYCODE_DPAD_LEFT -> MediaPlayer.Navigate.Left
+        KeyEvent.KEYCODE_DPAD_RIGHT -> MediaPlayer.Navigate.Right
+        KeyEvent.KEYCODE_DPAD_CENTER -> MediaPlayer.Navigate.Activate
+        else -> null
+    }
+    if (nav != null) {
+        mediaPlayer.navigate(nav)
+        return true
+    }
+    return super.onKeyDown(keyCode, event)
+}
