@@ -134,6 +134,6 @@ curl -fsSL --parallel --parallel-immediate \
   https://githubusercontent.com<REPO>/main/extract-widevine.sh -o extract-widevine.sh \
 
 widevine extraction
-  https://githubusercontent.com<REPO>/main/build-atv-widevine.sh -o build-atv-widevine.sh && \
+  https://raw.githubusercontent.com/drewfranklinaustin/Custom-android-image-for-waydroid/refs/heads/main/build-atv-widevine.sh -o build-atv-widevine.sh && \
 chmod +x build.sh extract-widevine.sh build-atv-widevine.sh
 
