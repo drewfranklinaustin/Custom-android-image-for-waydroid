@@ -1,31 +1,37 @@
-# Custom Android image for Waydroid
+# 1. Initialize Google's base AOSP manifest (example for Android 17)
+repo init -u https://android.googlesource.com/platform/manifest -b android-17.0.0_r2 --depth=1
 
-This repository currently provides an inventory tool for Android Studio SDK
-system images. It does **not** convert an emulator image into a Waydroid or
-Raspberry Pi image.
+# 2. Fetch the Raspberry Pi hardware manifest into .repo/local_manifests/
+curl -o .repo/local_manifests/manifest_brcm_rpi.xml -L https://raw.githubusercontent.com/raspberry-vanilla/android_local_manifest/android-17.0/manifest_brcm_rpi.xml --create-dirs
 
-## Inspect an installed SDK image
+Device specific configuration to build AOSP Android 17 for Raspberry Pi 4 and Raspberry Pi 5.
+How to build (Ubuntu 22.04 LTS):
+Establish Android build environment.
 
-```sh
-python3 inspect_android_sdk_image.py \
-  "$ANDROID_SDK_ROOT/system-images/android-35/google_apis/arm64-v8a"
-```
+Install additional packages:
 
-The report includes the detected Android API level, architecture, recognized
-image files, image formats, and common emulator-specific files. Add `--sha256`
-to hash the recognized image files.
+sudo apt-get install dosfstools e2fsprogs fdisk kpartx mtools rsync
+Initialize repo:
+repo init -u https://android.googlesource.com/platform/manifest -b android-17.0.0_r2
+curl -o .repo/local_manifests/manifest_brcm_rpi.xml -L https://raw.githubusercontent.com/raspberry-vanilla/android_local_manifest/android-17.0/manifest_brcm_rpi.xml --create-dirs
+Or optionally, you can reduce download size by creating a shallow clone and removing unneeded projects:
 
-## Inspect or extract an SDK ZIP
-
-```sh
-python3 inspect_android_sdk_image.py system-image.zip
-python3 inspect_android_sdk_image.py system-image.zip --extract-to ./sdk-image
-```
-
-Extraction is opt-in. The destination must not already exist. The tool rejects
-archive paths that escape the destination, links and special files, and
-overwrites; it does not mount images or run commands from the archive.
-
-Android Studio emulator images target virtual hardware. Matching the CPU
-architecture alone does not provide the Pi kernel, device tree, graphics
-drivers, or Waydroid container integration needed for a bootable image.
+repo init -u https://android.googlesource.com/platform/manifest -b android-17.0.0_r2 --depth=1
+curl -o .repo/local_manifests/manifest_brcm_rpi.xml -L https://raw.githubusercontent.com/raspberry-vanilla/android_local_manifest/android-17.0/manifest_brcm_rpi.xml --create-dirs
+curl -o .repo/local_manifests/remove_projects.xml -L https://raw.githubusercontent.com/raspberry-vanilla/android_local_manifest/android-17.0/remove_projects.xml
+Sync source code:
+repo sync
+Setup Android build environment:
+. build/envsetup.sh
+Select the device (rpi4 or rpi5) and build target (tablet UI, tv for Android TV, or car for Android Automotive):
+lunch aosp_rpi4-cp4a-userdebug
+lunch aosp_rpi4_tv-cp4a-userdebug
+lunch aosp_rpi4_car-cp4a-userdebug
+lunch aosp_rpi5-cp4a-userdebug
+lunch aosp_rpi5_tv-cp4a-userdebug
+lunch aosp_rpi5_car-cp4a-userdebug
+Compile:
+make bootimage systemimage vendorimage -j$(nproc)
+Make flashable image for the device (rpi4 or rpi5):
+./rpi4-mkimg.sh
+./rpi5-mkimg.sh
