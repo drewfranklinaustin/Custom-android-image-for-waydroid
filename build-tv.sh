@@ -3,8 +3,10 @@
 set -euo pipefail
 
 ANDROID_BRANCH="android-17.0.0_r2"
-MANIFEST_BASE="https://googlesource.com"
+MANIFEST_BASE="https://android.googlesource.com/platform/manifest"
 RPI_MANIFEST_BASE="https://githubusercontent.com"
+GAPPS_REPO="https://github.com"
+GAPPS_BRANCH="cinnamonbun"
 
 usage() {
   cat <<'EOF'
@@ -16,6 +18,8 @@ Options:
   --init                   Initialize the AOSP manifest and Raspberry Pi manifest.
   --shallow                Use shallow repo initialization with --init.
   --remove-projects        Download the optional project-removal manifest with --init.
+  --gapps                  Clone and include MindTheGapps (vendor/gapps) in the build.
+  --gapps-branch BRANCH    MindTheGapps branch to clone. Default: cinnamonbun.
   --skip-sync              Do not run repo sync.
   --skip-image             Build partitions but do not create the flashable image.
   --jobs N                 Parallel make jobs. Default: nproc.
@@ -24,7 +28,7 @@ Options:
   -h, --help               Show this help.
 
 Example:
-  ./build.sh --device rpi5 --init --jobs 16
+  ./build.sh --device rpi5 --init --gapps --jobs 16
 EOF
 }
 
@@ -33,6 +37,7 @@ variant="tv"
 initialize=false
 shallow=false
 remove_projects=false
+with_gapps=false
 sync=true
 make_image=true
 jobs="$(nproc)"
@@ -54,6 +59,12 @@ while (($#)); do
     --init) initialize=true; shift ;;
     --shallow) shallow=true; shift ;;
     --remove-projects) remove_projects=true; shift ;;
+    --gapps) with_gapps=true; shift ;;
+    --gapps-branch)
+      (($# >= 2)) || { echo "error: --gapps-branch requires a value" >&2; exit 2; }
+      GAPPS_BRANCH="$2"
+      shift 2
+      ;;
     --skip-sync) sync=false; shift ;;
     --skip-image) make_image=false; shift ;;
     --jobs)
@@ -152,10 +163,38 @@ if ! "$dry_run" && [[ ! -f build/envsetup.sh ]]; then
 fi
 
 case "$variant" in
-  tablet) lunch_target="aosp_${device}-cp4a-userdebug" ;;
-  tv) lunch_target="aosp_${device}_tv-cp4a-userdebug" ;;
-  car) lunch_target="aosp_${device}_car-cp4a-userdebug" ;;
+  tablet)
+    lunch_target="aosp_${device}-cp4a-userdebug"
+    product_mk="device/brcm/${device}/aosp_${device}.mk"
+    ;;
+  tv)
+    lunch_target="aosp_${device}_tv-cp4a-userdebug"
+    product_mk="device/brcm/${device}/aosp_${device}_tv.mk"
+    ;;
+  car)
+    lunch_target="aosp_${device}_car-cp4a-userdebug"
+    product_mk="device/brcm/${device}/aosp_${device}_car.mk"
+    ;;
 esac
+
+if "$with_gapps"; then
+  if [[ ! -d vendor/gapps ]]; then
+    run git clone --depth=1 -b "$GAPPS_BRANCH" "$GAPPS_REPO" vendor/gapps
+  fi
+
+  gapps_inherit='$(call inherit-product-if-exists, vendor/gapps/arm64/arm64-vendor.mk)'
+  if "$dry_run"; then
+    printf '+ ensure %q is in %q\n' "$gapps_inherit" "$product_mk"
+  else
+    if [[ ! -f "$product_mk" ]]; then
+      echo "error: $product_mk not found; cannot inject GApps makefile" >&2
+      exit 1
+    fi
+    if ! grep -Fq "vendor/gapps/arm64/arm64-vendor.mk" "$product_mk"; then
+      printf '\n# Include MindTheGapps\n%s\n' "$gapps_inherit" >> "$product_mk"
+    fi
+  fi
+fi
 
 if "$dry_run"; then
   printf '+ . build/envsetup.sh\n'
