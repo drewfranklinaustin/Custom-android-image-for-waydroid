@@ -128,3 +128,12 @@ it should provide:
 - Installation and conversion instructions
 - Tests for image validation and archive extraction
 - CI covering the implementation and documentation
+
+curl -fsSL --parallel --parallel-immediate \
+  https://githubusercontent.com<REPO>/main/build.sh -o build.sh \
+  https://githubusercontent.com<REPO>/main/extract-widevine.sh -o extract-widevine.sh \
+
+widevine extraction
+  https://githubusercontent.com<REPO>/main/build-atv-widevine.sh -o build-atv-widevine.sh && \
+chmod +x build.sh extract-widevine.sh build-atv-widevine.sh
+
