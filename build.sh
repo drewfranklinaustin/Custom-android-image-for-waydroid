@@ -3,8 +3,8 @@
 set -euo pipefail
 
 ANDROID_BRANCH="android-17.0.0_r2"
-MANIFEST_BASE="https://android.googlesource.com/platform/manifest"
-RPI_MANIFEST_BASE="https://raw.githubusercontent.com/raspberry-vanilla/android_local_manifest/android-17.0"
+MANIFEST_BASE="https://googlesource.com"
+RPI_MANIFEST_BASE="https://githubusercontent.com"
 
 usage() {
   cat <<'EOF'
@@ -17,8 +17,9 @@ Options:
   --shallow                Use shallow repo initialization with --init.
   --remove-projects        Download the optional project-removal manifest with --init.
   --skip-sync              Do not run repo sync.
-  --skip-image              Build partitions but do not create the flashable image.
+  --skip-image             Build partitions but do not create the flashable image.
   --jobs N                 Parallel make jobs. Default: nproc.
+  --sync-jobs N            Parallel repo sync jobs. Default: 4.
   --dry-run                Print commands without executing them.
   -h, --help               Show this help.
 
@@ -35,6 +36,7 @@ remove_projects=false
 sync=true
 make_image=true
 jobs="$(nproc)"
+sync_jobs=4
 dry_run=false
 
 while (($#)); do
@@ -57,6 +59,11 @@ while (($#)); do
     --jobs)
       (($# >= 2)) || { echo "error: --jobs requires a value" >&2; exit 2; }
       jobs="$2"
+      shift 2
+      ;;
+    --sync-jobs)
+      (($# >= 2)) || { echo "error: --sync-jobs requires a value" >&2; exit 2; }
+      sync_jobs="$2"
       shift 2
       ;;
     --dry-run) dry_run=true; shift ;;
@@ -82,12 +89,18 @@ case "$variant" in
   tablet|tv|car) ;;
   *)
     echo "error: --variant must be tablet, tv, or car" >&2
+    usage >&2
     exit 2
     ;;
 esac
 
 if ! [[ "$jobs" =~ ^[1-9][0-9]*$ ]]; then
   echo "error: --jobs must be a positive integer" >&2
+  exit 2
+fi
+
+if ! [[ "$sync_jobs" =~ ^[1-9][0-9]*$ ]]; then
+  echo "error: --sync-jobs must be a positive integer" >&2
   exit 2
 fi
 
@@ -102,10 +115,17 @@ run() {
 }
 
 if "$initialize"; then
-  if ! "$dry_run" && ! command -v repo >/dev/null; then
-    echo "error: repo is not installed or not on PATH" >&2
-    exit 1
+  if ! "$dry_run"; then
+    if ! command -v repo >/dev/null; then
+      echo "error: repo is not installed or not on PATH" >&2
+      exit 1
+    fi
+    if [[ -z "$(git config --get user.name || true)" || -z "$(git config --get user.email || true)" ]]; then
+      echo "error: git user.name and user.email must be configured before running repo init" >&2
+      exit 1
+    fi
   fi
+
   init_args=(-u "$MANIFEST_BASE" -b "$ANDROID_BRANCH")
   if "$shallow"; then
     init_args+=(--depth=1)
@@ -123,7 +143,7 @@ if "$initialize"; then
 fi
 
 if "$sync"; then
-  run repo sync
+  run repo sync "-j${sync_jobs}"
 fi
 
 if ! "$dry_run" && [[ ! -f build/envsetup.sh ]]; then
@@ -132,9 +152,9 @@ if ! "$dry_run" && [[ ! -f build/envsetup.sh ]]; then
 fi
 
 case "$variant" in
-  tablet) lunch_target="aosp_${device}-trunk_staging-userdebug" ;;
-  tv) lunch_target="aosp_${device}_tv-trunk_staging-userdebug" ;;
-  car) lunch_target="aosp_${device}_car-trunk_staging-userdebug" ;;
+  tablet) lunch_target="aosp_${device}-cp4a-userdebug" ;;
+  tv) lunch_target="aosp_${device}_tv-cp4a-userdebug" ;;
+  car) lunch_target="aosp_${device}_car-cp4a-userdebug" ;;
 esac
 
 if "$dry_run"; then
