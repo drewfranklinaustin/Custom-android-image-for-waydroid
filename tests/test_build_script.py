@@ -34,7 +34,7 @@ class BuildScriptTests(unittest.TestCase):
         )
 
         self.assertEqual(result.returncode, 0)
-        self.assertIn("+ lunch aosp_rpi5_tv-cp4a-userdebug", result.stdout)
+        self.assertIn("+ lunch aosp_rpi5_tv-trunk_staging-userdebug", result.stdout)
         self.assertIn("+ make bootimage systemimage vendorimage -j", result.stdout)
         self.assertIn("+ bash ./rpi5-mkimg.sh", result.stdout)
 

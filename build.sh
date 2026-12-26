@@ -113,11 +113,11 @@ if "$initialize"; then
   run repo init "${init_args[@]}"
 
   run mkdir -p .repo/local_manifests
-  run curl -L "$RPI_MANIFEST_BASE/manifest_brcm_rpi.xml" \
+  run curl --fail --location --show-error "$RPI_MANIFEST_BASE/manifest_brcm_rpi.xml" \
     -o .repo/local_manifests/manifest_brcm_rpi.xml
 
   if "$remove_projects"; then
-    run curl -L "$RPI_MANIFEST_BASE/remove_projects.xml" \
+    run curl --fail --location --show-error "$RPI_MANIFEST_BASE/remove_projects.xml" \
       -o .repo/local_manifests/remove_projects.xml
   fi
 fi
@@ -132,9 +132,9 @@ if ! "$dry_run" && [[ ! -f build/envsetup.sh ]]; then
 fi
 
 case "$variant" in
-  tablet) lunch_target="aosp_${device}-cp4a-userdebug" ;;
-  tv) lunch_target="aosp_${device}_tv-cp4a-userdebug" ;;
-  car) lunch_target="aosp_${device}_car-cp4a-userdebug" ;;
+  tablet) lunch_target="aosp_${device}-trunk_staging-userdebug" ;;
+  tv) lunch_target="aosp_${device}_tv-trunk_staging-userdebug" ;;
+  car) lunch_target="aosp_${device}_car-trunk_staging-userdebug" ;;
 esac
 
 if "$dry_run"; then

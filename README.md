@@ -80,8 +80,8 @@ Run `./build.sh --help` for all options. The target and variant table remains:
 
 | Device | Tablet UI | Android TV | Android Automotive |
 | --- | --- | --- | --- |
-| Raspberry Pi 4 | `aosp_rpi4-cp4a-userdebug` | `aosp_rpi4_tv-cp4a-userdebug` | `aosp_rpi4_car-cp4a-userdebug` |
-| Raspberry Pi 5 | `aosp_rpi5-cp4a-userdebug` | `aosp_rpi5_tv-cp4a-userdebug` | `aosp_rpi5_car-cp4a-userdebug` |
+| Raspberry Pi 4 | `aosp_rpi4-trunk_staging-userdebug` | `aosp_rpi4_tv-trunk_staging-userdebug` | `aosp_rpi4_car-trunk_staging-userdebug` |
+| Raspberry Pi 5 | `aosp_rpi5-trunk_staging-userdebug` | `aosp_rpi5_tv-trunk_staging-userdebug` | `aosp_rpi5_car-trunk_staging-userdebug` |
 
 The equivalent manual commands are:
 
@@ -93,7 +93,7 @@ repo sync
 For example:
 
 ```bash
-lunch aosp_rpi5-cp4a-userdebug
+lunch aosp_rpi5-trunk_staging-userdebug
 ```
 
 Build the boot, system, and vendor partitions:
