@@ -63,22 +63,37 @@ and may limit later source operations.
 
 ## Download and build
 
+The repository includes `build.sh` to run the source sync, lunch target selection,
+partition build, and flashable-image creation:
+
+```bash
+./build.sh --device rpi5 --variant tablet --init --shallow --remove-projects --jobs 16
+```
+
+The wrapper supports `--dry-run` for reviewing commands before they execute:
+
+```bash
+./build.sh --device rpi4 --variant tv --dry-run
+```
+
+Run `./build.sh --help` for all options. The target and variant table remains:
+
+| Device | Tablet UI | Android TV | Android Automotive |
+| --- | --- | --- | --- |
+| Raspberry Pi 4 | `aosp_rpi4-trunk_staging-userdebug` | `aosp_rpi4_tv-trunk_staging-userdebug` | `aosp_rpi4_car-trunk_staging-userdebug` |
+| Raspberry Pi 5 | `aosp_rpi5-trunk_staging-userdebug` | `aosp_rpi5_tv-trunk_staging-userdebug` | `aosp_rpi5_car-trunk_staging-userdebug` |
+
+The equivalent manual commands are:
+
 ```bash
 repo sync
 . build/envsetup.sh
 ```
 
-Choose one Raspberry Pi target and UI variant:
-
-| Device | Tablet UI | Android TV | Android Automotive |
-| --- | --- | --- | --- |
-| Raspberry Pi 4 | `aosp_rpi4-cp4a-userdebug` | `aosp_rpi4_tv-cp4a-userdebug` | `aosp_rpi4_car-cp4a-userdebug` |
-| Raspberry Pi 5 | `aosp_rpi5-cp4a-userdebug` | `aosp_rpi5_tv-cp4a-userdebug` | `aosp_rpi5_car-cp4a-userdebug` |
-
 For example:
 
 ```bash
-lunch aosp_rpi5-cp4a-userdebug
+lunch aosp_rpi5-trunk_staging-userdebug
 ```
 
 Build the boot, system, and vendor partitions:
@@ -101,9 +116,8 @@ Run only the script corresponding to the selected device.
 
 ## Repository status
 
-The repository currently contains build documentation and a test file for a
-planned Android SDK image inspector. The inspector implementation is not present,
-so `tests/test_inspect_android_sdk_image.py` does not currently run as-is.
+The repository contains build documentation, an AOSP build wrapper, and an
+Android SDK image inspector with unit tests.
 
 Before this repository can produce or validate a Waydroid-compatible image,
 it should provide:
