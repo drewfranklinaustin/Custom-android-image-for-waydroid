@@ -114,5 +114,3 @@ To produce and validate a direct Waydroid-compatible container image from this r
 • Exporting standalone Waydroid-compatible system.img and vendor.img overlays alongside Raspberry Pi hardware images
 • Automated hardware and kernel compatibility checks (binder, ashmem/memfd, and dma-buf / Mesa3D)
 • End-to-end tests for image validation and archive extraction
-
-If you'd like, paste your updated build-atv.sh so I can double-check that every flag, URL, and lunch target in this README.md matches your script line for line.
