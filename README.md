@@ -1,5 +1,5 @@
-Here is the updated README.md tailored to build-atv.sh, using the exact manifest files (manifest_brcm_rpi.xml and remove_projects.xml targeting raspberry-vanilla android-17.0), valid raw.githubusercontent.com download URLs for your repository, and your custom Android TV app modules.
-markdown
+written by ai
+
 # Custom Android Image for Waydroid
 
 This repository contains build automation, custom Android TV applications, and SDK image inspection tools for **Android 17 (`android-17.0.0_r2`)** based on [`raspberry-vanilla`](https://github.com) (`android-17.0`) for **Raspberry Pi 4** and **Raspberry Pi 5** [0.1.6].
