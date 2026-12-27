@@ -2,7 +2,7 @@ written by ai
 
 # Custom Android Image for Waydroid
 
-This repository contains build automation, custom Android TV applications, and SDK image inspection tools for **Android 17 (`android-17.0.0_r2`)** based on [`raspberry-vanilla`](https://github.com) (`android-17.0`) for **Raspberry Pi 4** and **Raspberry Pi 5** [0.1.6].
+This repository contains build automation, custom Android TV applications, and SDK image inspection tools for **Android 17 (`android-17.0.0_r2`)** based on [`raspberry-vanilla`](https://github.com/raspberry-vanilla) (`android-17.0`) for **Raspberry Pi 4** and **Raspberry Pi 5** [0.1.6].
 
 > **Note on Waydroid vs. Raspberry Pi Hardware Images:** An emulator or Raspberry Pi hardware image (`rpi4-mkimg.sh` / `rpi5-mkimg.sh`) is not automatically compatible with Waydroid. Android system images must match the target architecture, kernel, hardware properties, and container integration requirements.
 
@@ -37,8 +37,7 @@ Quick Start
 Download build-atv.sh directly into your AOSP working directory:
 bash
 curl -fsSL \
-  https://githubusercontent.com \
-  -o build-atv.sh && chmod +x build-atv.sh
+  (https://raw.githubusercontent.com/drewfranklinaustin/Custom-android-image-for-waydroid/refs/heads/main/build-atv.sh) -o build-atv.sh && chmod +x build-atv.sh
 Use code with caution.
 Initialize the source tree, sync repositories, and build an Android TV image for Raspberry Pi 5:
 bash
