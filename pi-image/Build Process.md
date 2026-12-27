@@ -1,11 +1,11 @@
-Here is the updated Markdown documentation reflecting the single-drive setup (SD card, USB drive, or NVMe SSD) alongside the dual-TTY graphical architecture (standard Raspberry Pi Desktop on tty7 + hardened Firejail/Openbox X11 session on tty8), Docker, Waydroid, Steam, and Wine (x64).
+Here is the updated Markdown build document matching the single-drive + 4 GB /swapfile + dual-TTY Cage Wayland kiosk (tty8) + SSH X11 forwarding (xauth) configuration:
 
-Custom Raspberry Pi OS Trixie Image (Single-Drive + Dual-TTY Jailed X11 + Docker + Steam + Waydroid + Wine)
+Custom Raspberry Pi OS Trixie Image (Single-Drive + 4 GB Swapfile + Dual-TTY Cage/Waydroid + Docker + Steam + Wine)
 
 Note: Written with AI.
-This guide builds a single reusable 64-bit Raspberry Pi OS (Debian 13 Trixie) Desktop image configured for a standard single-drive setup (SD card, USB drive, or NVMe SSD). On first boot, it expands the root filesystem (/) in place to fill the drive, pre-configures headless SSH/user access, installs Docker Engine, recommended utilities including Synaptic, Waydroid, the full Steam client (via Box86/Box64), and Wine (x64) via Pi-Apps, and configures two parallel graphical sessions on separate TTYs:
-• tty7 (Ctrl+Alt+F7): Standard Raspberry Pi OS Desktop (DISPLAY=:0).
-• tty8 (Ctrl+Alt+F8): Hardened, Firejail-sandboxed X11 window manager session running Openbox (DISPLAY=:1 on vt8) with isolated D-Bus and explicit vc4 DRM binding.
+This guide builds a single reusable 64-bit Raspberry Pi OS (Debian 13 Trixie) Desktop image configured for a standard single-drive setup (SD card, USB drive, or NVMe SSD). On first boot, it expands the root filesystem (/) in place to fill the drive, creates a 4 GB /swapfile (vm.swappiness=10), pre-configures headless SSH and X11 forwarding (xauth), installs Docker Engine, recommended utilities including Synaptic, Waydroid, the full Steam client (via Box86/Box64), and Wine (x64) via Pi-Apps, and configures two parallel Wayland sessions on separate TTYs for instant switching:
+• tty7 (Ctrl+Alt+F7): Standard Raspberry Pi OS Desktop (labwc, DISPLAY=:0).
+• tty8 (Ctrl+Alt+F8): Dedicated Cage Wayland kiosk (WLR_BACKENDS=drm,libinput) running waydroid show-full-ui fullscreen inside Android's isolated LXC container.
 
 1. Download Raspberry Pi OS Trixie (64-Bit Desktop)
 
@@ -79,7 +79,7 @@ EOF
 sudo chmod +x /mnt/pi-boot/firstrun.sh
 Use code with caution.
 3. Write /mnt/pi-root/usr/local/sbin/setup-apps.sh:
-(Runs once online after root expansion. Configures the hardened Firejail + Openbox X11 session on tty8, installs Docker Engine, Waydroid, Pi-Apps, Steam, and Wine x64, displays a Zenity progress bar if a monitor is connected, and reboots.)
+(Runs once online after root expansion. Creates the 4 GB /swapfile, configures SSH X11 forwarding with xauth and the cage-waydroid.service Wayland kiosk on tty8, installs Docker Engine, Waydroid, Pi-Apps, Steam, and Wine x64, displays a Zenity progress bar if a monitor is connected, and reboots.)
 bash
 sudo tee /mnt/pi-root/usr/local/sbin/setup-apps.sh > /dev/null << 'STAGE2'
 #!/bin/bash
@@ -88,6 +88,7 @@ exec > >(tee -a /var/log/setup-apps.log) 2>&1
 export DEBIAN_FRONTEND=noninteractive
 
 TARGET_USER="pi"
+SWAP_SIZE_MB="4096"
 USER_UID=$(id -u "$TARGET_USER")
 USER_HOME=$(eval echo "~$TARGET_USER")
 
@@ -122,8 +123,27 @@ update_progress() {
   echo "# $2" >&3
 }
 
-# --- Step 1: Install Base Packages, X11 Window Manager & Firejail ---
-update_progress 15 "Installing utilities, Vulkan drivers, X11 WM, and Firejail..."
+# --- Step 1: Configure 4 GB Swapfile ---
+update_progress 10 "Configuring ${SWAP_SIZE_MB} MB swapfile..."
+systemctl stop dphys-swapfile.service 2>/dev/null || true
+systemctl disable dphys-swapfile.service 2>/dev/null || true
+swapoff /swapfile 2>/dev/null || true
+rm -f /swapfile
+
+if ! fallocate -l "${SWAP_SIZE_MB}M" /swapfile 2>/dev/null; then
+  dd if=/dev/zero of=/swapfile bs=1M count="$SWAP_SIZE_MB" status=progress
+fi
+
+chmod 600 /swapfile
+mkswap -L root-swapfile /swapfile
+sed -i '\|/swapfile|d' /etc/fstab
+echo "/swapfile none swap sw,pri=10 0 0" >> /etc/fstab
+swapon -a
+echo "vm.swappiness=10" > /etc/sysctl.d/99-swapfile.conf
+sysctl -p /etc/sysctl.d/99-swapfile.conf || true
+
+# --- Step 2: Install Base Packages, Cage Wayland Kiosk & X11 Forwarding ---
+update_progress 25 "Installing utilities, Vulkan drivers, Cage, and xauth..."
 apt-get update
 apt-get install -y --no-install-recommends \
   ca-certificates \
@@ -140,83 +160,48 @@ apt-get install -y --no-install-recommends \
   synaptic \
   vlc \
   mesa-vulkan-drivers \
-  xserver-xorg \
-  xserver-xorg-video-fbdev \
-  xinit \
-  x11-xserver-utils \
-  dbus-x11 \
-  openbox \
-  obconf \
-  tint2 \
-  lxterminal \
-  firejail
+  cage \
+  xwayland \
+  xauth \
+  dbus-x11
 
-# --- Step 2: Configure Hardened Jailed X11 Session on TTY8 (:1 / vt8) ---
-update_progress 30 "Configuring hardened jailed X11 session on tty8..."
+# --- Step 3: Configure SSH X11 Forwarding & Cage Waydroid Session on TTY8 ---
+update_progress 40 "Configuring SSH X11 forwarding and Cage session on tty8..."
 
-mkdir -p /etc/X11 /etc/X11/xorg.conf.d
-cat << 'XWRAPPER' > /etc/X11/Xwrapper.config
-allowed_users=anybody
-needs_root_rights=yes
-XWRAPPER
+mkdir -p /etc/ssh/sshd_config.d
+cat << 'SSHDX11' > /etc/ssh/sshd_config.d/99-x11-forwarding.conf
+X11Forwarding yes
+X11DisplayOffset 10
+X11UseLocalhost yes
+SSHDX11
+systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || true
 
-# Detect the active vc4 DRM card so Xorg on :1 doesn't grab the render-only v3d node
-VC4_CARD=$(grep -l "vc4" /sys/class/drm/card*/device/uevent 2>/dev/null | head -n 1 | cut -d/ -f5 || echo "card0")
-cat << XORGCONF > /etc/X11/xorg.conf.d/99-vc4-secondary.conf
-Section "Device"
-    Identifier "RaspberryPiVC4"
-    Driver "modesetting"
-    Option "kmsdev" "/dev/dri/${VC4_CARD}"
-    Option "AccelMethod" "glamor"
-EndSection
-XORGCONF
+# Wrapper script launched by Cage on TTY8: waits for Waydroid initialization, then runs Android fullscreen
+cat << 'CAGEWRAP' > /usr/local/bin/start-cage-waydroid.sh
+#!/bin/bash
+set -euo pipefail
 
-mkdir -p "${USER_HOME}/x11-jail" "${USER_HOME}/.config/openbox" "${USER_HOME}/.config/firejail"
+# If Waydroid hasn't been initialized yet, wait until `sudo waydroid init` is run
+if [ ! -d /var/lib/waydroid/images ]; then
+  echo "Waydroid is not initialized yet. Switch to TTY7 or SSH in and run: sudo waydroid init"
+  while [ ! -d /var/lib/waydroid/images ]; do
+    sleep 5
+  done
+fi
 
-cat << 'JAILPROFILE' > "${USER_HOME}/.config/firejail/x11-session.profile"
-# Persistent private home inside ~/x11-jail
-private ${HOME}/x11-jail
-private-tmp
-private-dev
-
-# Keep GPU acceleration (/dev/dri) and audio/input working cleanly
-nodvd
-notv
-nou2f
-nogroups
-nonewprivs
-noroot
-caps.drop all
-
-# Allow D-Bus and PTY allocation so terminals and desktop tools don't hang
-protocol unix,inet,inet6,netlink
-JAILPROFILE
-
-cat << 'OBMENU' > "${USER_HOME}/.config/openbox/autostart"
-tint2 &
-lxterminal &
-OBMENU
-
-cat << 'XINITRC' > "${USER_HOME}/.xinitrc-jail"
-#!/bin/sh
-export XDG_RUNTIME_DIR="/run/user/$(id -u)"
-exec dbus-run-session -- firejail --profile="$HOME/.config/firejail/x11-session.profile" openbox-session
-XINITRC
-
-chmod +x "${USER_HOME}/.xinitrc-jail"
-chown -R "${TARGET_USER}:${TARGET_USER}" \
-  "${USER_HOME}/x11-jail" \
-  "${USER_HOME}/.config/openbox" \
-  "${USER_HOME}/.config/firejail" \
-  "${USER_HOME}/.xinitrc-jail"
+systemctl is-active --quiet waydroid-container.service || sleep 3
+exec waydroid show-full-ui
+CAGEWRAP
+chmod +x /usr/local/bin/start-cage-waydroid.sh
 
 usermod -aG video,render,input,tty "${TARGET_USER}"
 systemctl mask getty@tty8.service
 
-cat << JAILSVC > /etc/systemd/system/jail-x11.service
+cat << CAGESVC > /etc/systemd/system/cage-waydroid.service
 [Unit]
-Description=Jailed X11 Window Manager Session on TTY8
-After=systemd-user-sessions.service lightdm.service network.target
+Description=Cage Wayland Kiosk Session for Waydroid on TTY8
+After=systemd-user-sessions.service lightdm.service waydroid-container.service network.target
+Wants=waydroid-container.service
 Conflicts=getty@tty8.service
 
 [Service]
@@ -230,40 +215,43 @@ StandardInput=tty
 StandardOutput=journal
 StandardError=journal
 Environment=HOME=${USER_HOME}
-Environment=DISPLAY=:1
+Environment=XDG_SESSION_TYPE=wayland
+Environment=XDG_CURRENT_DESKTOP=cage
+Environment=WLR_BACKENDS=drm,libinput
+# Wait briefly so tty7 claims primary DRM master first, avoiding boot race conditions
 ExecStartPre=/bin/sleep 3
-ExecStart=/usr/bin/xinit ${USER_HOME}/.xinitrc-jail -- :1 vt8 -novtswitch -nolisten tcp -keeptty
+ExecStart=/usr/bin/cage -s -- /usr/local/bin/start-cage-waydroid.sh
 Restart=on-failure
-RestartSec=3
+RestartSec=5
 
 [Install]
 WantedBy=graphical.target
-JAILSVC
+CAGESVC
 
 systemctl daemon-reload
-systemctl enable jail-x11.service
+systemctl enable cage-waydroid.service
 
-# --- Step 3: Add Docker & Waydroid Repositories ---
-update_progress 45 "Adding Docker and Waydroid repositories..."
+# --- Step 4: Add Docker & Waydroid Repositories ---
+update_progress 55 "Adding Docker and Waydroid repositories..."
 install -m 0755 -d /etc/apt/keyrings
-curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc
+curl -fsSL https://docker.com -o /etc/apt/keyrings/docker.asc
 chmod a+r /etc/apt/keyrings/docker.asc
 
 cat << 'DOCKERREPO' > /etc/apt/sources.list.d/docker.sources
 Types: deb
-URIs: https://download.docker.com/linux/debian
+URIs: https://docker.com
 Suites: trixie
 Components: stable
 Architectures: arm64
 Signed-By: /etc/apt/keyrings/docker.asc
 DOCKERREPO
 
-curl -fsSL https://repo.waydro.id -o /tmp/waydroid-repo.sh
+curl -fsSL https://waydro.id -o /tmp/waydroid-repo.sh
 bash /tmp/waydroid-repo.sh trixie
 rm -f /tmp/waydroid-repo.sh
 
-# --- Step 4: Install Docker & Waydroid ---
-update_progress 60 "Installing Docker Engine and Waydroid..."
+# --- Step 5: Install Docker & Waydroid ---
+update_progress 70 "Installing Docker Engine and Waydroid..."
 apt-get update
 apt-get install -y \
   docker-ce \
@@ -277,13 +265,13 @@ systemctl enable docker
 systemctl start docker
 usermod -aG docker "$TARGET_USER"
 
-# --- Step 5: Install Pi-Apps & Steam ---
-update_progress 75 "Installing Pi-Apps and Steam (this may take several minutes)..."
-su - "$TARGET_USER" -c 'wget -qO- https://raw.githubusercontent.com/Botspot/pi-apps/master/install | bash'
+# --- Step 6: Install Pi-Apps & Steam ---
+update_progress 82 "Installing Pi-Apps and Steam (this may take several minutes)..."
+su - "$TARGET_USER" -c 'wget -qO- https://githubusercontent.com | bash'
 su - "$TARGET_USER" -c 'DISPLAY=:0 ~/pi-apps/manage install "Steam"'
 
-# --- Step 6: Install Wine (x64) ---
-update_progress 90 "Installing Wine (x64)..."
+# --- Step 7: Install Wine (x64) ---
+update_progress 92 "Installing Wine (x64)..."
 if [ "$(getconf PAGE_SIZE)" = "4096" ]; then
   su - "$TARGET_USER" -c 'DISPLAY=:0 ~/pi-apps/manage install "Wine (x64)"'
 else
@@ -292,7 +280,7 @@ fi
 
 apt-get clean
 
-# --- Step 7: Finish & Reboot ---
+# --- Step 8: Finish & Reboot ---
 update_progress 100 "Setup complete! Rebooting into dual-TTY desktop..."
 sleep 2
 exec 3>&-
@@ -399,21 +387,27 @@ Use code with caution.
 	• Flash to your SD card, USB drive, or NVMe SSD.
 	• When prompted to apply OS customization settings, select No so Imager does not overwrite your custom firstrun.sh.
 
-8. Post-Boot Verification & Dual-TTY Switching
+8. Post-Boot Verification, Dual-TTY Switching & X11 Forwarding
 
-Insert your drive into your Raspberry Pi and power it on. On Boot 1, firstrun.sh expands the root partition and immediately reboots. On Boot 2, setup-apps.service installs the dual-TTY X11 jail, Docker, Waydroid, Steam, and Wine (x64) before performing one final reboot.
+Insert your drive into your Raspberry Pi and power it on. On Boot 1, firstrun.sh expands the root partition and immediately reboots. On Boot 2, setup-apps.service creates /swapfile, configures cage-waydroid.service and xauth, and installs Docker, Waydroid, Steam, and Wine (x64) before performing one final reboot.
 Wait 8 to 12 minutes, then verify the system via SSH or terminal:
 bash
 lsblk -f
-systemctl status jail-x11.service
+swapon --show
+systemctl status cage-waydroid.service
 docker run --rm hello-world
-command -v steam box64 wine waydroid synaptic firejail
+command -v steam box64 wine waydroid synaptic cage xauth
 Use code with caution.
 
-Switching Between Graphical Sessions
+Initializing Waydroid & Switching TTYs
 
-• Main Desktop (tty7): Press Ctrl+Alt+F7 to view the standard Raspberry Pi OS desktop (DISPLAY=:0).
-• Jailed X11 Window Manager (tty8): Press Ctrl+Alt+F8 to switch to the isolated Openbox session (DISPLAY=:1 on vt8). All files created inside this session are confined to ~/x11-jail, and sandbox rules can be customized anytime in ~/.config/firejail/x11-session.profile.
-(Note: Waydroid is installed and ready for initialization; once compatible binder kernel support is confirmed, initialize Android with sudo waydroid init.)
-If you'd like, I can also:
-Provide the complete standalone build-image.sh script matching this updated single-drive + hardened dual-TTY guideAdd custom jail isolation rules (such as separate network namespaces or read-only host mounts in ~/.config/firejail/x11-session.profile)Include Waydroid binder module setup in the image build steps
+1. Initialize Waydroid once (from tty7 terminal or SSH, once compatible binder kernel support is confirmed):bash
+sudo waydroid init
+Use code with caution.
+(Or sudo waydroid init -s GAPPS if you want Google Play Services.)
+2. Main Desktop (tty7): Press Ctrl+Alt+F7 to switch to the standard Raspberry Pi OS desktop (labwc).
+3. Cage Wayland Kiosk (tty8): Press Ctrl+Alt+F8 to flip instantaneously to fullscreen Android running inside Cage (start-cage-waydroid.sh automatically launches waydroid show-full-ui as soon as /var/lib/waydroid/images is initialized).
+4. SSH X11 Forwarding: Connect from a client device running an X11 server (Xorg/Xwayland on Linux, VcXsrv/MobaXterm on Windows, XQuartz on macOS, or Termux:X11 on Android) using ssh -Y pi@<pi-ip>, then launch X11 apps directly over the tunnel (for example, GDK_BACKEND=x11 synaptic &).
+If you'd like to refine anything else in the guide or build-image.sh, let me know:
+• Pre-running waydroid init automatically during setup-apps.sh (so Android is already initialized on tty8 right after the final reboot)
+• Adding binder kernel module configuration (/etc/modules-load.d/waydroid.conf) for Waydroid on Raspberry Pi OS Trixie
