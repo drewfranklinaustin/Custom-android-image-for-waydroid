@@ -10,6 +10,7 @@ IMG_NAME="${IMG_NAME:-raspios-trixie-arm64}"
 
 TARGET_USER="${TARGET_USER:-pi}"
 TARGET_PASS="${TARGET_PASS:-raspberry}"
+SWAP_SIZE_MB="${SWAP_SIZE_MB:-4096}"
 
 # Optional Wi-Fi (leave WIFI_SSID empty to skip Wi-Fi setup)
 WIFI_SSID="${WIFI_SSID:-}"
@@ -114,7 +115,7 @@ EOF
 chmod +x "${BOOT_MNT}/firstrun.sh"
 
 # ==============================================================================
-# 4. Write Post-Boot Application & Dual-TTY Setup Script
+# 4. Write Post-Boot Application, Swapfile & Dual-TTY Setup Script
 # ==============================================================================
 echo ">>> Installing setup-apps.sh and one-shot systemd service..."
 cat << STAGE2 > "${ROOT_MNT}/usr/local/sbin/setup-apps.sh"
@@ -124,6 +125,7 @@ exec > >(tee -a /var/log/setup-apps.log) 2>&1
 export DEBIAN_FRONTEND=noninteractive
 
 TARGET_USER="${TARGET_USER}"
+SWAP_SIZE_MB="${SWAP_SIZE_MB}"
 USER_UID=\$(id -u "\$TARGET_USER")
 USER_HOME=\$(eval echo "~\$TARGET_USER")
 
@@ -158,8 +160,27 @@ update_progress() {
   echo "# \$2" >&3
 }
 
-# --- Step 1: Install Base Packages, X11 Window Manager & Firejail ---
-update_progress 15 "Installing utilities, Vulkan drivers, X11 WM, and Firejail..."
+# --- Step 1: Configure 4 GB Swapfile ---
+update_progress 10 "Configuring \${SWAP_SIZE_MB} MB swapfile..."
+systemctl stop dphys-swapfile.service 2>/dev/null || true
+systemctl disable dphys-swapfile.service 2>/dev/null || true
+swapoff /swapfile 2>/dev/null || true
+rm -f /swapfile
+
+if ! fallocate -l "\${SWAP_SIZE_MB}M" /swapfile 2>/dev/null; then
+  dd if=/dev/zero of=/swapfile bs=1M count="\$SWAP_SIZE_MB" status=progress
+fi
+
+chmod 600 /swapfile
+mkswap -L root-swapfile /swapfile
+sed -i '\|/swapfile|d' /etc/fstab
+echo "/swapfile none swap sw,pri=10 0 0" >> /etc/fstab
+swapon -a
+echo "vm.swappiness=10" > /etc/sysctl.d/99-swapfile.conf
+sysctl -p /etc/sysctl.d/99-swapfile.conf || true
+
+# --- Step 2: Install Base Packages, X11 Window Manager, X11 Forwarding & Firejail ---
+update_progress 20 "Installing utilities, Vulkan drivers, X11 WM, xauth, and Firejail..."
 apt-get update
 apt-get install -y --no-install-recommends \\
   ca-certificates \\
@@ -177,26 +198,66 @@ apt-get install -y --no-install-recommends \\
   vlc \\
   mesa-vulkan-drivers \\
   xserver-xorg \\
+  xserver-xorg-video-fbdev \\
   xinit \\
   x11-xserver-utils \\
+  xauth \\
+  dbus-x11 \\
   openbox \\
   obconf \\
   tint2 \\
   lxterminal \\
   firejail
 
-# --- Step 2: Configure Jailed X11 Window Manager on TTY8 (:1 / vt8) ---
-update_progress 30 "Configuring jailed X11 window manager on tty8..."
+# --- Step 3: Configure SSH X11 Forwarding & Hardened Jailed X11 on TTY8 (:1 / vt8) ---
+update_progress 35 "Configuring SSH X11 forwarding and jailed X11 on tty8..."
 
-# Allow non-console systemd units to start an X server on a specific VT
-mkdir -p /etc/X11
+mkdir -p /etc/ssh/sshd_config.d
+cat << 'SSHDX11' > /etc/ssh/sshd_config.d/99-x11-forwarding.conf
+X11Forwarding yes
+X11DisplayOffset 10
+X11UseLocalhost yes
+SSHDX11
+systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || true
+
+mkdir -p /etc/X11 /etc/X11/xorg.conf.d
 cat << 'XWRAPPER' > /etc/X11/Xwrapper.config
 allowed_users=anybody
 needs_root_rights=yes
 XWRAPPER
 
-# Create isolated jail directory and xinitrc for the secondary X11 session
-mkdir -p "\${USER_HOME}/x11-jail" "\${USER_HOME}/.config/openbox"
+# Detect the active vc4 DRM card so Xorg on :1 doesn't grab the render-only v3d node
+VC4_CARD=\$(grep -l "vc4" /sys/class/drm/card*/device/uevent 2>/dev/null | head -n 1 | cut -d/ -f5 || echo "card0")
+cat << XORGCONF > /etc/X11/xorg.conf.d/99-vc4-secondary.conf
+Section "Device"
+    Identifier "RaspberryPiVC4"
+    Driver "modesetting"
+    Option "kmsdev" "/dev/dri/\${VC4_CARD}"
+    Option "AccelMethod" "glamor"
+EndSection
+XORGCONF
+
+mkdir -p "\${USER_HOME}/x11-jail" "\${USER_HOME}/.config/openbox" "\${USER_HOME}/.config/firejail"
+
+cat << 'JAILPROFILE' > "\${USER_HOME}/.config/firejail/x11-session.profile"
+# Persistent private home inside ~/x11-jail
+private \${HOME}/x11-jail
+private-tmp
+private-dev
+
+# Keep GPU acceleration (/dev/dri) and audio/input working cleanly
+nodvd
+notv
+nou2f
+nogroups
+nonewprivs
+noroot
+caps.drop all
+
+# Allow D-Bus and PTY allocation so terminals and desktop tools don't hang
+protocol unix,inet,inet6,netlink
+JAILPROFILE
+
 cat << 'OBMENU' > "\${USER_HOME}/.config/openbox/autostart"
 tint2 &
 lxterminal &
@@ -204,14 +265,18 @@ OBMENU
 
 cat << 'XINITRC' > "\${USER_HOME}/.xinitrc-jail"
 #!/bin/sh
-# Runs Openbox inside an isolated Firejail sandbox bound to ~/x11-jail
-exec firejail --noprofile --private="\$HOME/x11-jail" --caps.drop=all --noroot openbox-session
+export XDG_RUNTIME_DIR="/run/user/\$(id -u)"
+exec dbus-run-session -- firejail --profile="\$HOME/.config/firejail/x11-session.profile" openbox-session
 XINITRC
 
 chmod +x "\${USER_HOME}/.xinitrc-jail"
-chown -R "\${TARGET_USER}:\${TARGET_USER}" "\${USER_HOME}/x11-jail" "\${USER_HOME}/.config/openbox" "\${USER_HOME}/.xinitrc-jail"
+chown -R "\${TARGET_USER}:\${TARGET_USER}" \\
+  "\${USER_HOME}/x11-jail" \\
+  "\${USER_HOME}/.config/openbox" \\
+  "\${USER_HOME}/.config/firejail" \\
+  "\${USER_HOME}/.xinitrc-jail"
 
-# Free tty8 from standard text getty and launch jailed X11 on :1 (vt8) at boot
+usermod -aG video,render,input,tty "\${TARGET_USER}"
 systemctl mask getty@tty8.service
 
 cat << JAILSVC > /etc/systemd/system/jail-x11.service
@@ -225,12 +290,15 @@ Type=simple
 User=\${TARGET_USER}
 PAMName=login
 TTYPath=/dev/tty8
+TTYReset=yes
+TTYVHangup=yes
 StandardInput=tty
 StandardOutput=journal
 StandardError=journal
 Environment=HOME=\${USER_HOME}
 Environment=DISPLAY=:1
-ExecStart=/usr/bin/xinit \${USER_HOME}/.xinitrc-jail -- :1 vt8 -nolisten tcp -keeptty
+ExecStartPre=/bin/sleep 3
+ExecStart=/usr/bin/xinit \${USER_HOME}/.xinitrc-jail -- :1 vt8 -novtswitch -nolisten tcp -keeptty
 Restart=on-failure
 RestartSec=3
 
@@ -241,8 +309,8 @@ JAILSVC
 systemctl daemon-reload
 systemctl enable jail-x11.service
 
-# --- Step 3: Add Docker & Waydroid Repositories ---
-update_progress 45 "Adding Docker and Waydroid repositories..."
+# --- Step 4: Add Docker & Waydroid Repositories ---
+update_progress 50 "Adding Docker and Waydroid repositories..."
 install -m 0755 -d /etc/apt/keyrings
 curl -fsSL https://docker.com -o /etc/apt/keyrings/docker.asc
 chmod a+r /etc/apt/keyrings/docker.asc
@@ -260,8 +328,8 @@ curl -fsSL https://waydro.id -o /tmp/waydroid-repo.sh
 bash /tmp/waydroid-repo.sh trixie
 rm -f /tmp/waydroid-repo.sh
 
-# --- Step 4: Install Docker & Waydroid ---
-update_progress 60 "Installing Docker Engine and Waydroid..."
+# --- Step 5: Install Docker & Waydroid ---
+update_progress 65 "Installing Docker Engine and Waydroid..."
 apt-get update
 apt-get install -y \\
   docker-ce \\
@@ -275,13 +343,13 @@ systemctl enable docker
 systemctl start docker
 usermod -aG docker "\$TARGET_USER"
 
-# --- Step 5: Install Pi-Apps & Steam ---
-update_progress 75 "Installing Pi-Apps and Steam (this may take several minutes)..."
+# --- Step 6: Install Pi-Apps & Steam ---
+update_progress 80 "Installing Pi-Apps and Steam (this may take several minutes)..."
 su - "\$TARGET_USER" -c 'wget -qO- https://githubusercontent.com | bash'
 su - "\$TARGET_USER" -c 'DISPLAY=:0 ~/pi-apps/manage install "Steam"'
 
-# --- Step 6: Install Wine (x64) ---
-update_progress 90 "Installing Wine (x64)..."
+# --- Step 7: Install Wine (x64) ---
+update_progress 92 "Installing Wine (x64)..."
 if [ "\$(getconf PAGE_SIZE)" = "4096" ]; then
   su - "\$TARGET_USER" -c 'DISPLAY=:0 ~/pi-apps/manage install "Wine (x64)"'
 else
@@ -290,7 +358,7 @@ fi
 
 apt-get clean
 
-# --- Step 7: Finish & Reboot ---
+# --- Step 8: Finish & Reboot ---
 update_progress 100 "Setup complete! Rebooting into dual-TTY desktop..."
 sleep 2
 exec 3>&-
@@ -386,6 +454,8 @@ fi
 
 echo "=============================================================================="
 echo "Build complete: ${OUTPUT_FILE}"
+echo "Swapfile: ${SWAP_SIZE_MB} MB (/swapfile)"
 echo "TTY7 (Ctrl+Alt+F7): Standard Raspberry Pi Desktop"
 echo "TTY8 (Ctrl+Alt+F8): Jailed X11 Window Manager (Openbox + Firejail)"
+echo "SSH X11 Forwarding: Enabled (connect with ssh -Y ${TARGET_USER}@<pi-ip>)"
 echo "=============================================================================="
