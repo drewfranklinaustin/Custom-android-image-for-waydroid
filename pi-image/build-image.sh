@@ -115,7 +115,7 @@ EOF
 chmod +x "${BOOT_MNT}/firstrun.sh"
 
 # ==============================================================================
-# 4. Write Post-Boot Application, Swapfile & Dual-TTY Setup Script
+# 4. Write Post-Boot Application, Swapfile & Dual-TTY Cage Setup Script
 # ==============================================================================
 echo ">>> Installing setup-apps.sh and one-shot systemd service..."
 cat << STAGE2 > "${ROOT_MNT}/usr/local/sbin/setup-apps.sh"
@@ -179,8 +179,8 @@ swapon -a
 echo "vm.swappiness=10" > /etc/sysctl.d/99-swapfile.conf
 sysctl -p /etc/sysctl.d/99-swapfile.conf || true
 
-# --- Step 2: Install Base Packages, X11 Window Manager, X11 Forwarding & Firejail ---
-update_progress 20 "Installing utilities, Vulkan drivers, X11 WM, xauth, and Firejail..."
+# --- Step 2: Install Base Packages, Cage Wayland Kiosk & X11 Forwarding ---
+update_progress 25 "Installing utilities, Vulkan drivers, Cage, and xauth..."
 apt-get update
 apt-get install -y --no-install-recommends \\
   ca-certificates \\
@@ -197,20 +197,13 @@ apt-get install -y --no-install-recommends \\
   synaptic \\
   vlc \\
   mesa-vulkan-drivers \\
-  xserver-xorg \\
-  xserver-xorg-video-fbdev \\
-  xinit \\
-  x11-xserver-utils \\
+  cage \\
+  xwayland \\
   xauth \\
-  dbus-x11 \\
-  openbox \\
-  obconf \\
-  tint2 \\
-  lxterminal \\
-  firejail
+  dbus-x11
 
-# --- Step 3: Configure SSH X11 Forwarding & Hardened Jailed X11 on TTY8 (:1 / vt8) ---
-update_progress 35 "Configuring SSH X11 forwarding and jailed X11 on tty8..."
+# --- Step 3: Configure SSH X11 Forwarding & Cage Waydroid Session on TTY8 ---
+update_progress 40 "Configuring SSH X11 forwarding and Cage session on tty8..."
 
 mkdir -p /etc/ssh/sshd_config.d
 cat << 'SSHDX11' > /etc/ssh/sshd_config.d/99-x11-forwarding.conf
@@ -220,69 +213,32 @@ X11UseLocalhost yes
 SSHDX11
 systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || true
 
-mkdir -p /etc/X11 /etc/X11/xorg.conf.d
-cat << 'XWRAPPER' > /etc/X11/Xwrapper.config
-allowed_users=anybody
-needs_root_rights=yes
-XWRAPPER
+# Wrapper script launched by Cage on TTY8: waits for Waydroid initialization, then runs Android fullscreen
+cat << 'CAGEWRAP' > /usr/local/bin/start-cage-waydroid.sh
+#!/bin/bash
+set -euo pipefail
 
-# Detect the active vc4 DRM card so Xorg on :1 doesn't grab the render-only v3d node
-VC4_CARD=\$(grep -l "vc4" /sys/class/drm/card*/device/uevent 2>/dev/null | head -n 1 | cut -d/ -f5 || echo "card0")
-cat << XORGCONF > /etc/X11/xorg.conf.d/99-vc4-secondary.conf
-Section "Device"
-    Identifier "RaspberryPiVC4"
-    Driver "modesetting"
-    Option "kmsdev" "/dev/dri/\${VC4_CARD}"
-    Option "AccelMethod" "glamor"
-EndSection
-XORGCONF
+# If Waydroid hasn't been initialized yet, hold open a status message until `sudo waydroid init` is run
+if [ ! -d /var/lib/waydroid/images ]; then
+  echo "Waydroid is not initialized yet. Switch to TTY7 or SSH in and run: sudo waydroid init"
+  while [ ! -d /var/lib/waydroid/images ]; do
+    sleep 5
+  done
+fi
 
-mkdir -p "\${USER_HOME}/x11-jail" "\${USER_HOME}/.config/openbox" "\${USER_HOME}/.config/firejail"
-
-cat << 'JAILPROFILE' > "\${USER_HOME}/.config/firejail/x11-session.profile"
-# Persistent private home inside ~/x11-jail
-private \${HOME}/x11-jail
-private-tmp
-private-dev
-
-# Keep GPU acceleration (/dev/dri) and audio/input working cleanly
-nodvd
-notv
-nou2f
-nogroups
-nonewprivs
-noroot
-caps.drop all
-
-# Allow D-Bus and PTY allocation so terminals and desktop tools don't hang
-protocol unix,inet,inet6,netlink
-JAILPROFILE
-
-cat << 'OBMENU' > "\${USER_HOME}/.config/openbox/autostart"
-tint2 &
-lxterminal &
-OBMENU
-
-cat << 'XINITRC' > "\${USER_HOME}/.xinitrc-jail"
-#!/bin/sh
-export XDG_RUNTIME_DIR="/run/user/\$(id -u)"
-exec dbus-run-session -- firejail --profile="\$HOME/.config/firejail/x11-session.profile" openbox-session
-XINITRC
-
-chmod +x "\${USER_HOME}/.xinitrc-jail"
-chown -R "\${TARGET_USER}:\${TARGET_USER}" \\
-  "\${USER_HOME}/x11-jail" \\
-  "\${USER_HOME}/.config/openbox" \\
-  "\${USER_HOME}/.config/firejail" \\
-  "\${USER_HOME}/.xinitrc-jail"
+systemctl is-active --quiet waydroid-container.service || sleep 3
+exec waydroid show-full-ui
+CAGEWRAP
+chmod +x /usr/local/bin/start-cage-waydroid.sh
 
 usermod -aG video,render,input,tty "\${TARGET_USER}"
 systemctl mask getty@tty8.service
 
-cat << JAILSVC > /etc/systemd/system/jail-x11.service
+cat << CAGESVC > /etc/systemd/system/cage-waydroid.service
 [Unit]
-Description=Jailed X11 Window Manager Session on TTY8
-After=systemd-user-sessions.service lightdm.service network.target
+Description=Cage Wayland Kiosk Session for Waydroid on TTY8
+After=systemd-user-sessions.service lightdm.service waydroid-container.service network.target
+Wants=waydroid-container.service
 Conflicts=getty@tty8.service
 
 [Service]
@@ -296,21 +252,24 @@ StandardInput=tty
 StandardOutput=journal
 StandardError=journal
 Environment=HOME=\${USER_HOME}
-Environment=DISPLAY=:1
+Environment=XDG_SESSION_TYPE=wayland
+Environment=XDG_CURRENT_DESKTOP=cage
+Environment=WLR_BACKENDS=drm,libinput
+# Wait briefly so tty7 claims primary DRM master first, avoiding boot race conditions
 ExecStartPre=/bin/sleep 3
-ExecStart=/usr/bin/xinit \${USER_HOME}/.xinitrc-jail -- :1 vt8 -novtswitch -nolisten tcp -keeptty
+ExecStart=/usr/bin/cage -s -- /usr/local/bin/start-cage-waydroid.sh
 Restart=on-failure
-RestartSec=3
+RestartSec=5
 
 [Install]
 WantedBy=graphical.target
-JAILSVC
+CAGESVC
 
 systemctl daemon-reload
-systemctl enable jail-x11.service
+systemctl enable cage-waydroid.service
 
 # --- Step 4: Add Docker & Waydroid Repositories ---
-update_progress 50 "Adding Docker and Waydroid repositories..."
+update_progress 55 "Adding Docker and Waydroid repositories..."
 install -m 0755 -d /etc/apt/keyrings
 curl -fsSL https://docker.com -o /etc/apt/keyrings/docker.asc
 chmod a+r /etc/apt/keyrings/docker.asc
@@ -329,7 +288,7 @@ bash /tmp/waydroid-repo.sh trixie
 rm -f /tmp/waydroid-repo.sh
 
 # --- Step 5: Install Docker & Waydroid ---
-update_progress 65 "Installing Docker Engine and Waydroid..."
+update_progress 70 "Installing Docker Engine and Waydroid..."
 apt-get update
 apt-get install -y \\
   docker-ce \\
@@ -344,7 +303,7 @@ systemctl start docker
 usermod -aG docker "\$TARGET_USER"
 
 # --- Step 6: Install Pi-Apps & Steam ---
-update_progress 80 "Installing Pi-Apps and Steam (this may take several minutes)..."
+update_progress 82 "Installing Pi-Apps and Steam (this may take several minutes)..."
 su - "\$TARGET_USER" -c 'wget -qO- https://githubusercontent.com | bash'
 su - "\$TARGET_USER" -c 'DISPLAY=:0 ~/pi-apps/manage install "Steam"'
 
@@ -456,6 +415,6 @@ echo "==========================================================================
 echo "Build complete: ${OUTPUT_FILE}"
 echo "Swapfile: ${SWAP_SIZE_MB} MB (/swapfile)"
 echo "TTY7 (Ctrl+Alt+F7): Standard Raspberry Pi Desktop"
-echo "TTY8 (Ctrl+Alt+F8): Jailed X11 Window Manager (Openbox + Firejail)"
+echo "TTY8 (Ctrl+Alt+F8): Cage Wayland Kiosk (Waydroid Fullscreen UI)"
 echo "SSH X11 Forwarding: Enabled (connect with ssh -Y ${TARGET_USER}@<pi-ip>)"
 echo "=============================================================================="
