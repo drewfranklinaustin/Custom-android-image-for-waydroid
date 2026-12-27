@@ -5,7 +5,7 @@ set -euo pipefail
 # Configuration (override via environment variables or edit defaults below)
 # ==============================================================================
 WORK_DIR="${WORK_DIR:-$HOME/Downloads}"
-IMG_URL="${IMG_URL:-https://raspberrypi.com}"
+IMG_URL="${IMG_URL:-}"
 IMG_NAME="${IMG_NAME:-raspios-trixie-arm64}"
 
 TARGET_USER="${TARGET_USER:-pi}"
@@ -41,7 +41,7 @@ if [ "$(id -u)" -ne 0 ]; then
   exit 1
 fi
 
-for cmd in wget unxz losetup sed openssl uuidgen sfdisk; do
+for cmd in curl wget unxz losetup sed openssl uuidgen; do
   if ! command -v "$cmd" &>/dev/null; then
     echo "Missing required tool: $cmd"
     exit 1
@@ -52,11 +52,19 @@ mkdir -p "$WORK_DIR" "$BOOT_MNT" "$ROOT_MNT"
 cd "$WORK_DIR"
 
 # ==============================================================================
-# 1. Download & Decompress Image
+# 1. Resolve Latest Image URL, Download & Decompress
 # ==============================================================================
 if [ ! -f "${IMG_NAME}.img" ]; then
   if [ ! -f "${IMG_NAME}.img.xz" ]; then
-    echo ">>> Downloading 64-bit Raspberry Pi OS Trixie..."
+    if [ -z "$IMG_URL" ]; then
+      echo ">>> Resolving latest 64-bit Raspberry Pi OS image URL..."
+      LATEST_DIR=$(curl -fsSL https://raspberrypi.com \
+        | grep -oE 'raspios_arm64-[0-9]{4}-[0-9]{2}-[0-9]{2}/' | sort -u | tail -n 1)
+      LATEST_FILE=$(curl -fsSL "https://raspberrypi.com{LATEST_DIR}" \
+        | grep -oE '[^"]+-raspios-[^"]+-arm64\.img\.xz' | head -n 1)
+      IMG_URL="https://raspberrypi.com{LATEST_DIR}${LATEST_FILE}"
+    fi
+    echo ">>> Downloading ${IMG_URL}..."
     wget -O "${IMG_NAME}.img.xz" "$IMG_URL"
   fi
   echo ">>> Decompressing ${IMG_NAME}.img.xz..."
@@ -64,90 +72,62 @@ if [ ! -f "${IMG_NAME}.img" ]; then
 fi
 
 # ==============================================================================
-# 2. Attach Loop Device & Mount Boot Partition
+# 2. Attach Loop Device & Mount Partitions
 # ==============================================================================
 echo ">>> Attaching loop device..."
 LOOP_DEV=$(losetup --show -fP "${IMG_NAME}.img")
 echo "Attached at $LOOP_DEV"
 mount "${LOOP_DEV}p1" "$BOOT_MNT"
+mount "${LOOP_DEV}p2" "$ROOT_MNT"
 
 # ==============================================================================
-# 3. Write Two-Stage firstrun.sh
+# 3. Write Single-Drive firstrun.sh (Expands RootFS & Triggers Reboot)
 # ==============================================================================
 echo ">>> Writing firstrun.sh to boot partition..."
-cat << EOF > "${BOOT_MNT}/firstrun.sh"
+cat << 'EOF' > "${BOOT_MNT}/firstrun.sh"
 #!/bin/bash
 set -euo pipefail
-exec > >(tee -a /var/log/firstrun-nvme.log) 2>&1
+exec > >(tee -a /var/log/firstrun-expand.log) 2>&1
 
 BOOT_DIR="/boot/firmware"
-[ ! -d "\$BOOT_DIR" ] && BOOT_DIR="/boot"
+[ ! -d "$BOOT_DIR" ] && BOOT_DIR="/boot"
 
-find_target_disk() {
-  local dev type tran
-  local -a candidates=()
+echo ">>> Expanding root filesystem on single drive..."
+if command -v raspi-config >/dev/null 2>&1; then
+  raspi-config nonint do_expand_rootfs || true
+else
+  ROOT_PART=$(findmnt -n -o SOURCE /)
+  ROOT_DISK="/dev/$(lsblk -no PKNAME "$ROOT_PART")"
+  PART_NUM=$(cat "/sys/class/block/$(basename "$ROOT_PART")/partition")
+  parted -s "$ROOT_DISK" resizepart "$PART_NUM" 100% || true
+  resize2fs "$ROOT_PART" || true
+fi
 
-  while read -r dev type tran; do
-    [ "\$type" = "disk" ] || continue
-    case "\$tran" in
-      nvme|usb) ;;
-      *) continue ;;
-    esac
-    candidates+=("\$dev")
-  done < <(lsblk -dnpo NAME,TYPE,TRAN)
+# Clean up firstrun trigger from cmdline.txt
+sed -i 's| systemd.run=[^ ]*||g; s| systemd.run_success_action=[^ ]*||g; s| systemd.unit=[^ ]*||g' "${BOOT_DIR}/cmdline.txt"
+rm -f "${BOOT_DIR}/firstrun.sh"
 
-  if [ "\${#candidates[@]}" -ne 1 ]; then
-    echo "Expected exactly one NVMe or USB disk; found \${#candidates[@]}." >&2
-    printf 'Candidate: %s\\n' "\${candidates[@]}" >&2
-    return 1
-  fi
+echo ">>> Root expansion complete! Rebooting into setup..."
+exit 0
+EOF
 
-  if lsblk -nrpo MOUNTPOINT "\${candidates[0]}" | grep -q '[^[:space:]]'; then
-    echo "Target disk \${candidates[0]} has mounted filesystems; refusing to erase it." >&2
-    return 1
-  fi
+chmod +x "${BOOT_MNT}/firstrun.sh"
 
-  printf '%s\\n' "\${candidates[0]}"
-}
-
-TARGET_DEV=\$(find_target_disk)
-case "\$TARGET_DEV" in
-  /dev/nvme*|/dev/mmcblk*) TARGET_PART="\${TARGET_DEV}p1" ;;
-  *) TARGET_PART="\${TARGET_DEV}1" ;;
-esac
-echo ">>> Partitioning and formatting \$TARGET_DEV..."
-
-# 1. Wipe and partition the selected disk as a single GPT ext4 root partition using sfdisk
-wipefs -a "\$TARGET_DEV"
-printf 'label: gpt\ntype=linux\n' | sfdisk "\$TARGET_DEV"
-partprobe "\$TARGET_DEV" || true
-sleep 2
-mkfs.ext4 -F -L rootfs "\$TARGET_PART"
-
-# 2. Mount the target disk and clone the current SD root filesystem
-echo ">>> Cloning root filesystem to \$TARGET_PART..."
-mkdir -p /mnt/nvme
-mount "\$TARGET_PART" /mnt/nvme
-rsync -axHAWXS --numeric-ids --info=progress2 \\
-  --exclude='/dev/*' --exclude='/proc/*' --exclude='/sys/*' \\
-  --exclude='/tmp/*' --exclude='/run/*' --exclude='/mnt/*' \\
-  --exclude='/media/*' --exclude='/lost+found' / /mnt/nvme/
-
-# 3. Get the new NVMe PARTUUID and update fstab on the NVMe drive
-TARGET_PARTUUID=\$(blkid -s PARTUUID -o value "\$TARGET_PART")
-sed -i "s|PARTUUID=[^ ]*  */  *|PARTUUID=\${TARGET_PARTUUID}  /  |" /mnt/nvme/etc/fstab
-
-# 4. Create Stage 2 script (runs after reboot once NVMe is root & online)
-cat << 'STAGE2' > /mnt/nvme/usr/local/sbin/setup-stage2.sh
+# ==============================================================================
+# 4. Write Post-Boot Application & Dual-TTY Setup Script
+# ==============================================================================
+echo ">>> Installing setup-apps.sh and one-shot systemd service..."
+cat << STAGE2 > "${ROOT_MNT}/usr/local/sbin/setup-apps.sh"
 #!/bin/bash
 set -euo pipefail
-exec > >(tee -a /var/log/setup-stage2.log) 2>&1
+exec > >(tee -a /var/log/setup-apps.log) 2>&1
 export DEBIAN_FRONTEND=noninteractive
 
 TARGET_USER="${TARGET_USER}"
 USER_UID=\$(id -u "\$TARGET_USER")
+USER_HOME=\$(eval echo "~\$TARGET_USER")
 
-echo ">>> Starting Stage 2 setup on NVMe root..."
+echo ">>> Starting single-drive application setup..."
 
 # Wait up to 60s for the desktop session so the graphical progress bar can display
 for i in \$(seq 1 60); do
@@ -157,16 +137,14 @@ for i in \$(seq 1 60); do
   sleep 1
 done
 
-# Create a named pipe for driving the Zenity progress bar safely
-PROGRESS_FIFO="/tmp/stage2-progress.fifo"
+PROGRESS_FIFO="/tmp/setup-progress.fifo"
 rm -f "\$PROGRESS_FIFO"
 mkfifo "\$PROGRESS_FIFO"
 chmod 666 "\$PROGRESS_FIFO"
 
-# Launch Zenity in the background if a display is available (non-fatal if headless)
 if [ -S /tmp/.X11-unix/X0 ] || [ -S "/run/user/\${USER_UID}/wayland-0" ]; then
   sudo -u "\$TARGET_USER" DISPLAY=:0 XDG_RUNTIME_DIR="/run/user/\${USER_UID}" \
-    zenity --progress --title="Raspberry Pi NVMe Setup (Stage 2)" \
+    zenity --progress --title="Raspberry Pi Setup" \
     --text="Initializing setup..." --percentage=0 --auto-close --no-cancel --width=420 < "\$PROGRESS_FIFO" &
   ZENITY_PID=\$!
 else
@@ -174,46 +152,14 @@ else
   ZENITY_PID=\$!
 fi
 
-# Open FIFO on file descriptor 3 so it stays open across all steps
 exec 3>"\$PROGRESS_FIFO"
 update_progress() {
   echo "\$1" >&3
   echo "# \$2" >&3
 }
 
-# --- Step 1: Convert SD Partition 2 to Swap ---
-update_progress 10 "Converting SD card partition 2 to swap..."
-BOOT_MNT="/boot/firmware"
-[ ! -d "\$BOOT_MNT" ] && BOOT_MNT="/boot"
-BOOT_PART=\$(findmnt -n -o SOURCE "\$BOOT_MNT")
-SD_DEV="/dev/\$(lsblk -no PKNAME "\$BOOT_PART")"
-
-case "\$SD_DEV" in
-  /dev/nvme*|/dev/mmcblk*) SD_SWAP_PART="\${SD_DEV}p2" ;;
-  *) SD_SWAP_PART="\${SD_DEV}2" ;;
-esac
-
-systemctl stop dphys-swapfile.service 2>/dev/null || true
-systemctl disable dphys-swapfile.service 2>/dev/null || true
-systemctl stop rpi-zram-swap.service 2>/dev/null || true
-systemctl disable rpi-zram-swap.service 2>/dev/null || true
-
-if [ -b "\$SD_SWAP_PART" ] && ! findmnt -rn -S "\$SD_SWAP_PART" >/dev/null; then
-  echo ', +' | sfdisk --no-reread -N 2 "\$SD_DEV" || true
-  partx -u "\$SD_DEV" || true
-  sleep 2
-  wipefs -a "\$SD_SWAP_PART"
-  mkswap -L sd-swap "\$SD_SWAP_PART"
-  SWAP_UUID=\$(blkid -s UUID -o value "\$SD_SWAP_PART")
-  sed -i '/ swap /d' /etc/fstab
-  echo "UUID=\${SWAP_UUID} none swap sw,pri=10 0 0" >> /etc/fstab
-  swapon -a
-else
-  echo "WARNING: \$SD_SWAP_PART not found or still mounted; skipping SD swap setup." >&2
-fi
-
-# --- Step 2: Install Base Packages ---
-update_progress 25 "Installing system utilities and Vulkan drivers..."
+# --- Step 1: Install Base Packages, X11 Window Manager & Firejail ---
+update_progress 15 "Installing utilities, Vulkan drivers, X11 WM, and Firejail..."
 apt-get update
 apt-get install -y --no-install-recommends \\
   ca-certificates \\
@@ -229,7 +175,71 @@ apt-get install -y --no-install-recommends \\
   gparted \\
   synaptic \\
   vlc \\
-  mesa-vulkan-drivers
+  mesa-vulkan-drivers \\
+  xserver-xorg \\
+  xinit \\
+  x11-xserver-utils \\
+  openbox \\
+  obconf \\
+  tint2 \\
+  lxterminal \\
+  firejail
+
+# --- Step 2: Configure Jailed X11 Window Manager on TTY8 (:1 / vt8) ---
+update_progress 30 "Configuring jailed X11 window manager on tty8..."
+
+# Allow non-console systemd units to start an X server on a specific VT
+mkdir -p /etc/X11
+cat << 'XWRAPPER' > /etc/X11/Xwrapper.config
+allowed_users=anybody
+needs_root_rights=yes
+XWRAPPER
+
+# Create isolated jail directory and xinitrc for the secondary X11 session
+mkdir -p "\${USER_HOME}/x11-jail" "\${USER_HOME}/.config/openbox"
+cat << 'OBMENU' > "\${USER_HOME}/.config/openbox/autostart"
+tint2 &
+lxterminal &
+OBMENU
+
+cat << 'XINITRC' > "\${USER_HOME}/.xinitrc-jail"
+#!/bin/sh
+# Runs Openbox inside an isolated Firejail sandbox bound to ~/x11-jail
+exec firejail --noprofile --private="\$HOME/x11-jail" --caps.drop=all --noroot openbox-session
+XINITRC
+
+chmod +x "\${USER_HOME}/.xinitrc-jail"
+chown -R "\${TARGET_USER}:\${TARGET_USER}" "\${USER_HOME}/x11-jail" "\${USER_HOME}/.config/openbox" "\${USER_HOME}/.xinitrc-jail"
+
+# Free tty8 from standard text getty and launch jailed X11 on :1 (vt8) at boot
+systemctl mask getty@tty8.service
+
+cat << JAILSVC > /etc/systemd/system/jail-x11.service
+[Unit]
+Description=Jailed X11 Window Manager Session on TTY8
+After=systemd-user-sessions.service lightdm.service network.target
+Conflicts=getty@tty8.service
+
+[Service]
+Type=simple
+User=\${TARGET_USER}
+PAMName=login
+TTYPath=/dev/tty8
+StandardInput=tty
+StandardOutput=journal
+StandardError=journal
+Environment=HOME=\${USER_HOME}
+Environment=DISPLAY=:1
+ExecStart=/usr/bin/xinit \${USER_HOME}/.xinitrc-jail -- :1 vt8 -nolisten tcp -keeptty
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=graphical.target
+JAILSVC
+
+systemctl daemon-reload
+systemctl enable jail-x11.service
 
 # --- Step 3: Add Docker & Waydroid Repositories ---
 update_progress 45 "Adding Docker and Waydroid repositories..."
@@ -281,52 +291,37 @@ fi
 apt-get clean
 
 # --- Step 7: Finish & Reboot ---
-update_progress 100 "Setup complete! Rebooting into your new system..."
+update_progress 100 "Setup complete! Rebooting into dual-TTY desktop..."
 sleep 2
 exec 3>&-
 rm -f "\$PROGRESS_FIFO"
 
-systemctl disable setup-stage2.service
-rm -f /etc/systemd/system/setup-stage2.service /usr/local/sbin/setup-stage2.sh
+systemctl disable setup-apps.service
+rm -f /etc/systemd/system/setup-apps.service /usr/local/sbin/setup-apps.sh
 reboot
 STAGE2
 
-chmod +x /mnt/nvme/usr/local/sbin/setup-stage2.sh
+chmod +x "${ROOT_MNT}/usr/local/sbin/setup-apps.sh"
 
-# 5. Register one-shot systemd service on NVMe OS
-cat << 'SERVICE' > /mnt/nvme/etc/systemd/system/setup-stage2.service
+cat << 'SERVICE' > "${ROOT_MNT}/etc/systemd/system/setup-apps.service"
 [Unit]
-Description=Convert SD card to swap and install configured applications
+Description=Install configured applications on first online boot
 After=local-fs.target network-online.target
 Wants=network-online.target
 
 [Service]
 Type=oneshot
 TimeoutStartSec=infinity
-ExecStart=/usr/local/sbin/setup-stage2.sh
+ExecStart=/usr/local/sbin/setup-apps.sh
 
 [Install]
 WantedBy=multi-user.target
 SERVICE
 
-ln -sf /etc/systemd/system/setup-stage2.service /mnt/nvme/etc/systemd/system/multi-user.target.wants/setup-stage2.service
-
-sync
-umount /mnt/nvme
-
-# 6. Point cmdline.txt to NVMe root and remove firstrun trigger
-sed -i "s|root=PARTUUID=[^ ]*|root=PARTUUID=\${TARGET_PARTUUID}|" "\${BOOT_DIR}/cmdline.txt"
-sed -i 's| systemd.run=[^ ]*||g; s| systemd.run_success_action=[^ ]*||g; s| systemd.unit=[^ ]*||g' "\${BOOT_DIR}/cmdline.txt"
-
-rm -f "\${BOOT_DIR}/firstrun.sh"
-echo ">>> Stage 1 complete! Rebooting to NVMe root..."
-exit 0
-EOF
-
-chmod +x "${BOOT_MNT}/firstrun.sh"
+ln -sf /etc/systemd/system/setup-apps.service "${ROOT_MNT}/etc/systemd/system/multi-user.target.wants/setup-apps.service"
 
 # ==============================================================================
-# 4. Pre-Configure Headless User, SSH, and Optional Wi-Fi
+# 5. Pre-Configure Headless User, SSH, and Optional Wi-Fi
 # ==============================================================================
 echo ">>> Configuring headless user (${TARGET_USER}) and SSH..."
 PASS_HASH=$(openssl passwd -6 "$TARGET_PASS")
@@ -335,7 +330,6 @@ touch "${BOOT_MNT}/ssh"
 
 if [ -n "$WIFI_SSID" ]; then
   echo ">>> Configuring Wi-Fi (${WIFI_SSID})..."
-  mount "${LOOP_DEV}p2" "$ROOT_MNT"
   cat << EOF > "${ROOT_MNT}/etc/NetworkManager/system-connections/preconfigured.nmconnection"
 [connection]
 id=preconfigured
@@ -359,11 +353,10 @@ method=auto
 EOF
   chmod 600 "${ROOT_MNT}/etc/NetworkManager/system-connections/preconfigured.nmconnection"
   sed -i "s|$| cfg80211.ieee80211_regdom=${WIFI_COUNTRY}|" "${BOOT_MNT}/cmdline.txt"
-  umount "$ROOT_MNT"
 fi
 
 # ==============================================================================
-# 5. Patch config.txt (4 KB Kernel for Pi 5) and cmdline.txt
+# 6. Patch config.txt (4 KB Kernel for Pi 5) and cmdline.txt
 # ==============================================================================
 echo ">>> Configuring 4 KB kernel for Pi 5 compatibility (Steam & Wine)..."
 if [ -f "${BOOT_MNT}/config.txt" ] && ! grep -q "kernel=kernel8.img" "${BOOT_MNT}/config.txt"; then
@@ -375,10 +368,11 @@ sed -i 's| init=/usr/lib/raspberrypi-sys-mods/firstboot||g; s| init=/usr/lib/ras
 sed -i 's|$| systemd.run=/boot/firmware/firstrun.sh systemd.run_success_action=reboot systemd.unit=kernel-command-line.target|' "${BOOT_MNT}/cmdline.txt"
 
 # ==============================================================================
-# 6. Detach Loop Device & Optional Compression
+# 7. Detach Loop Device & Optional Compression
 # ==============================================================================
 echo ">>> Unmounting and detaching loop device..."
 sync
+umount "$ROOT_MNT"
 umount "$BOOT_MNT"
 losetup -d "$LOOP_DEV"
 LOOP_DEV=""
@@ -392,6 +386,6 @@ fi
 
 echo "=============================================================================="
 echo "Build complete: ${OUTPUT_FILE}"
-echo "Flash with Raspberry Pi Imager (Choose OS -> Use custom) and select 'No'"
-echo "when asked to apply OS customization settings."
+echo "TTY7 (Ctrl+Alt+F7): Standard Raspberry Pi Desktop"
+echo "TTY8 (Ctrl+Alt+F8): Jailed X11 Window Manager (Openbox + Firejail)"
 echo "=============================================================================="
