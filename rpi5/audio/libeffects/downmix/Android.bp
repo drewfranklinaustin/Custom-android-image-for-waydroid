@@ -1,0 +1,48 @@
+// Copyright (C) 2022 The Android Open Source Project
+// Copyright (C) 2025 KonstaKANG
+//
+// SPDX-License-Identifier: Apache-2.0
+
+cc_library_shared {
+    name: "libdownmixaidl_rpi",
+    relative_install_path: "soundfx",
+    vendor: true,
+    srcs: [
+        "aidl/DownmixContext.cpp",
+        "aidl/EffectDownmix.cpp",
+    ],
+    static_libs: [
+        "libaudioeffectaidlcommon-rpi",
+    ],
+    shared_libs: [
+        "android.hardware.common-V2-ndk",
+        "android.hardware.common.fmq-V1-ndk",
+        "libaudio_aidl_conversion_common_ndk",
+        "libaudioaidlcommon",
+        "libaudioutils",
+        "libbase",
+        "libbinder_ndk",
+        "libcutils",
+        "libfmq",
+        "liblog",
+        "libutils",
+    ],
+    header_libs: [
+        "libaudio_system_headers",
+        "libaudioaidl_rpi_headers",
+        "libaudioeffects",
+        "libhardware_headers",
+        "libsystem_headers",
+    ],
+    cflags: [
+        "-DBACKEND_NDK",
+        "-Wall",
+        "-Werror",
+        "-Wextra",
+        "-Wthread-safety",
+    ],
+    defaults: [
+        "latest_android_hardware_audio_effect_ndk_shared",
+        "latest_android_media_audio_common_types_ndk_shared",
+    ],
+}
