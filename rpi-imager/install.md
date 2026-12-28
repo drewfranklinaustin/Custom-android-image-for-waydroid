@@ -1,1 +1,1 @@
-wget -O /tmp/package.deb "" && sudo apt install -y /tmp/package.deb && rm -f /tmp/package.deb
+wget -O /tmp/rpi-imager_2.0.12-1_amd64.deb "https://raw.githubusercontent.com/drewfranklinaustin/Custom-android-image-for-waydroid/refs/heads/main/rpi-imager/rpi-imager_2.0.12-1_amd64.deb" && sudo apt install -y /tmp/rpi-imager_2.0.12-1_amd64.deb && rm -f /tmp/rpi-imager_2.0.12-1_amd64.deb
