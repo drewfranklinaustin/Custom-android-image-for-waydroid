@@ -61,9 +61,9 @@ if [ ! -f "${IMG_NAME}.img" ]; then
       echo ">>> Resolving latest 64-bit Raspberry Pi OS image URL..."
       LATEST_DIR=$(curl -fsSL https://raspberrypi.com \
         | grep -oE 'raspios_arm64-[0-9]{4}-[0-9]{2}-[0-9]{2}/' | sort -u | tail -n 1)
-      LATEST_FILE=$(curl -fsSL "https://raspberrypi.com{LATEST_DIR}" \
+      LATEST_FILE=$(curl -fsSL "https://raspberrypi.com/${LATEST_DIR}" \
         | grep -oE '[^"]+-raspios-[^"]+-arm64\.img\.xz' | head -n 1)
-      IMG_URL="https://raspberrypi.com{LATEST_DIR}${LATEST_FILE}"
+      IMG_URL="https://raspberrypi.com/${LATEST_DIR}${LATEST_FILE}"
     fi
     echo ">>> Downloading ${IMG_URL}..."
     wget -O "${IMG_NAME}.img.xz" "$IMG_URL"
@@ -271,19 +271,19 @@ systemctl enable cage-waydroid.service
 # --- Step 4: Add Docker & Waydroid Repositories ---
 update_progress 55 "Adding Docker and Waydroid repositories..."
 install -m 0755 -d /etc/apt/keyrings
-curl -fsSL https://docker.com -o /etc/apt/keyrings/docker.asc
+curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc
 chmod a+r /etc/apt/keyrings/docker.asc
 
 cat << 'DOCKERREPO' > /etc/apt/sources.list.d/docker.sources
 Types: deb
-URIs: https://docker.com
+URIs: https://download.docker.com/linux/debian
 Suites: trixie
 Components: stable
 Architectures: arm64
 Signed-By: /etc/apt/keyrings/docker.asc
 DOCKERREPO
 
-curl -fsSL https://waydro.id -o /tmp/waydroid-repo.sh
+curl -fsSL https://repo.waydro.id -o /tmp/waydroid-repo.sh
 bash /tmp/waydroid-repo.sh trixie
 rm -f /tmp/waydroid-repo.sh
 
@@ -304,7 +304,7 @@ usermod -aG docker "\$TARGET_USER"
 
 # --- Step 6: Install Pi-Apps & Steam ---
 update_progress 82 "Installing Pi-Apps and Steam (this may take several minutes)..."
-su - "\$TARGET_USER" -c 'wget -qO- https://githubusercontent.com | bash'
+su - "\$TARGET_USER" -c 'wget -qO- https://raw.githubusercontent.com/Botspot/pi-apps/master/install | bash'
 su - "\$TARGET_USER" -c 'DISPLAY=:0 ~/pi-apps/manage install "Steam"'
 
 # --- Step 7: Install Wine (x64) ---

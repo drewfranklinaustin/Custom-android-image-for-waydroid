@@ -4,14 +4,13 @@ set -euo pipefail
 
 ANDROID_BRANCH="android-17.0.0_r2"
 MANIFEST_BASE="https://android.googlesource.com/platform/manifest"
-# Update these two URLs to the exact raw manifest path and MindTheGapps git repo if needed
-RPI_MANIFEST_BASE="https://githubusercontent.com"
-GAPPS_REPO="https://github.com"
+RPI_MANIFEST_BASE="https://raw.githubusercontent.com/raspberry-vanilla/android_local_manifest/android-17.0"
+GAPPS_REPO="https://github.com/MindTheGapps/vendor_gapps.git"
 GAPPS_BRANCH="cinnamonbun"
 
 usage() {
   cat <<'EOF'
-Usage: ./build.sh --device rpi4|rpi5 [options]
+Usage: ./build-atv.sh --device rpi4|rpi5 [options]
 
 Automates AOSP initialization, optional MindTheGapps and Widevine L3 integration,
 partition compilation, and flashable image creation for Raspberry Pi 4 / 5.
@@ -35,8 +34,8 @@ Options:
   -h, --help                 Show this help.
 
 Examples:
-  ./build.sh --device rpi5 --variant tv --init --gapps --widevine-src ~/Downloads/vendor.img
-  ./build.sh --device rpi5 --variant tablet --gapps --skip-sync
+  ./build-atv.sh --device rpi5 --variant tv --init --gapps --widevine-src ~/Downloads/vendor.img
+  ./build-atv.sh --device rpi5 --variant tablet --gapps --skip-sync
 EOF
 }
 

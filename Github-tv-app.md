@@ -36,7 +36,7 @@ The source code for both TV Bro and Open Shelf is hosted on GitHub under open-so
 • License & Trademark Rules. Licensed under BSD 3-Clause. Note that TRADEMARKS.md requires forks to use their own app name, icon, and applicationId rather than "TV Bro" or com.phlox.tvwebbrowser.
 • Build Setup. Uses Gradle (Kotlin DSL) with JDK 21 and builds a lightweight system-WebView variant (geckoExcluded) that relies on Android's built-in WebView rather than bundling the 200 MB+ GeckoView engine.
 • Clone Command.sh
-git clone https://github.com
+git clone https://github.com/truefedex/tv-bro.git
 Use code with caution.
 
 2. Open Shelf (GitHub Releases App Store for Android TV)
@@ -45,7 +45,7 @@ Use code with caution.
 • Releases & Prebuilt APKs. Available on the Open Shelf Releases page if you want to bundle its .apk directly into vendor/custom/apps/ without compiling it yourself.
 • License. GPL-3.0.
 • Clone Command.sh
-git clone https://github.com
+git clone https://github.com/wingedpanther/openshelf.git
 Use code with caution.
 
 3. Official GitHub Android App (Closed Source)

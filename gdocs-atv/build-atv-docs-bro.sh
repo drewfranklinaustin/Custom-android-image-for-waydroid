@@ -8,7 +8,7 @@ HOME_URL="https://google.com"
 
 echo "==> 1. Cloning truefedex/tv-bro..."
 rm -rf "$WORK_DIR"
-git clone --depth 1 https://github.com "$WORK_DIR"
+git clone --depth 1 https://github.com/truefedex/tv-bro.git "$WORK_DIR"
 cd "$WORK_DIR"
 
 echo "==> 2. Rebranding applicationId and app name (BSD-3-Clause trademark compliance)..."

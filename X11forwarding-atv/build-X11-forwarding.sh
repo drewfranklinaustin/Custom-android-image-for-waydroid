@@ -16,7 +16,7 @@ fi
 echo "==> 2. Cloning termux-x11 with native Xorg/lorie submodules..."
 rm -rf "${BUILD_DIR}"
 git clone --depth 1 --recurse-submodules --shallow-submodules \
-    https://github.com "${BUILD_DIR}"
+    https://github.com/termux/termux-x11.git "${BUILD_DIR}"
 cd "${BUILD_DIR}"
 
 echo "==> 3. Rebranding package ID and app name..."

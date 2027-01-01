@@ -1,115 +1,118 @@
-written by ai
-
 # Custom Android Image for Waydroid
 
-This repository contains build automation, custom Android TV applications, and SDK image inspection tools for **Android 17 (`android-17.0.0_r2`)** based on [`raspberry-vanilla`](https://github.com/raspberry-vanilla) (`android-17.0`) for **Raspberry Pi 4** and **Raspberry Pi 5** [0.1.6].
+This repository contains build automation, Android TV app helpers, and SDK image inspection tools for **Android 17 (`android-17.0.0_r2`)**, based on the [`raspberry-vanilla`](https://github.com/raspberry-vanilla) `android-17.0` manifests for Raspberry Pi 4 and Raspberry Pi 5.
 
-> **Note on Waydroid vs. Raspberry Pi Hardware Images:** An emulator or Raspberry Pi hardware image (`rpi4-mkimg.sh` / `rpi5-mkimg.sh`) is not automatically compatible with Waydroid. Android system images must match the target architecture, kernel, hardware properties, and container integration requirements.
-
----
+> **Waydroid compatibility:** A Raspberry Pi hardware image is not automatically a Waydroid-compatible Android container image. Target architecture, kernel capabilities, hardware properties, and container integration must match.
 
 ## Repository Contents
 
-* **`build-atv.sh`** — Unified build wrapper supporting `tv`, `tablet`, and `car` variants, AOSP/Raspberry Pi manifest initialization, optional MindTheGapps (`--gapps`) and Widevine L3 (`--widevine` / `--widevine-src`) integration, and flashable image creation.
-* **Custom TV Apps & Vendor Overlay (`vendor/custom`)** — Included Android TV utilities and web-wrapper apps (`buttonmapper`, `calendartv`, `gbooksatv`, `gdocstv`, `gmailatv`, `mediaplayer`, `orientationcontrol`, `remoteapp`, `rpiapplications`, `tvexplorer`, `tvstore`).
-* **`inspect_android_sdk_image.py` & `tests/`** — Android SDK image inspector and unit test suite.
-* **`pi-image/` & `X11forwarding/`** — Helper scripts and setup notes for Raspberry Pi host environments.
-
----
+- **`build-atv.sh`**: Builds Raspberry Pi 4 or 5 AOSP variants for TV, tablet, or car use.
+- **Custom app directories**: Android TV build helpers for browser, docs, media, remote, and utility applications.
+- **`vendor/custom/`**: AOSP vendor overlay containing custom package definitions.
+- **`inspect_android_sdk_image.py`**: Android SDK image inspection tool.
+- **`tests/`**: Unit tests for the image inspector.
+- **`pi-image/`**: Raspberry Pi OS image customization script and build notes.
+- **`X11forwarding/`**: X11 forwarding build helper and configuration.
 
 ## Prerequisites
 
-The build instructions below target **Ubuntu 22.04 LTS** (or newer) and require:
+The AOSP instructions target Ubuntu 22.04 LTS or newer:
 
-* A working AOSP build environment
-* `git` and the `repo` tool (with `git config user.name` and `git config user.email` set)
-* `dosfstools`, `e2fsprogs`, `fdisk`, `kpartx`, `mtools`, and `rsync`
-
-Install the required host packages:
+- A working AOSP build environment
+- `git` and the `repo` tool
+- Git identity configured with `git config user.name` and `git config user.email`
+- `dosfstools`, `e2fsprogs`, `fdisk`, `kpartx`, `mtools`, and `rsync`
 
 ```bash
 sudo apt-get update
 sudo apt-get install -y dosfstools e2fsprogs fdisk kpartx mtools rsync
-Use code with caution.
+```
 
-Quick Start
+## Quick Start
 
-Download build-atv.sh directly into your AOSP working directory:
-bash
+Download `build-atv.sh` directly into your AOSP working directory:
+
+```bash
 curl -fsSL \
-  (https://raw.githubusercontent.com/drewfranklinaustin/Custom-android-image-for-waydroid/refs/heads/main/build-atv.sh) -o build-atv.sh && chmod +x build-atv.sh
-Use code with caution.
+  https://raw.githubusercontent.com/drewfranklinaustin/Custom-android-image-for-waydroid/main/build-atv.sh \
+  -o build-atv.sh && chmod +x build-atv.sh
+```
+
 Initialize the source tree, sync repositories, and build an Android TV image for Raspberry Pi 5:
-bash
+
+```bash
 ./build-atv.sh --device rpi5 --variant tv --init --shallow --remove-projects --jobs 16
-Use code with caution.
-Preview commands without executing them using --dry-run:
-bash
+```
+
+Preview commands without executing them:
+
+```bash
 ./build-atv.sh --device rpi4 --variant tv --dry-run
-Use code with caution.
-Run ./build-atv.sh --help to view all supported flags (including --gapps, --widevine, --widevine-src, --skip-sync, and --skip-image).
+```
 
-Manual Setup & Build Reference
+Run `./build-atv.sh --help` for all supported options.
 
-If you prefer to run the steps manually without build-atv.sh:
+## Manual Setup & Build Reference
 
-1. Initialize the Source Tree
+### 1. Initialize the source tree
 
 Initialize Google's Android 17 base manifest:
-bash
+
+```bash
 repo init \
   -u https://android.googlesource.com/platform/manifest \
   -b android-17.0.0_r2 \
   --depth=1
-Use code with caution.
-Add the Raspberry Pi hardware manifest (device/brcm/rpi4, device/brcm/rpi5, kernels, Mesa3D, and vendor/brcm):
-bash
+```
+
+Add the Raspberry Pi hardware manifest:
+
+```bash
 mkdir -p .repo/local_manifests
 curl -L \
   https://raw.githubusercontent.com/raspberry-vanilla/android_local_manifest/android-17.0/manifest_brcm_rpi.xml \
   -o .repo/local_manifests/manifest_brcm_rpi.xml
-Use code with caution.
-(Optional) Download the project-removal manifest to exclude unused hardware projects and non-Linux host prebuilts:
-bash
+```
+
+Optionally exclude unused hardware projects and non-Linux host prebuilts:
+
+```bash
 curl -L \
   https://raw.githubusercontent.com/raspberry-vanilla/android_local_manifest/android-17.0/remove_projects.xml \
   -o .repo/local_manifests/remove_projects.xml
-Use code with caution.
+```
+
 Sync the source tree:
-bash
+
+```bash
 repo sync -j4
-Use code with caution.
+```
 
-2. Select Target & Compile Partitions
+### 2. Select a target and compile partitions
 
+| Device | Tablet UI | Android TV | Android Automotive |
+|---|---|---|---|
+| Raspberry Pi 4 | `aosp_rpi4-cp4a-userdebug` | `aosp_rpi4_tv-cp4a-userdebug` | `aosp_rpi4_car-cp4a-userdebug` |
+| Raspberry Pi 5 | `aosp_rpi5-cp4a-userdebug` | `aosp_rpi5_tv-cp4a-userdebug` | `aosp_rpi5_car-cp4a-userdebug` |
 
-Device	Tablet UI	Android TV	Android Automotive
-Raspberry Pi 4
-	aosp_rpi4-trunk_staging-userdebug	aosp_rpi4_tv-trunk_staging-userdebug	aosp_rpi4_car-trunk_staging-userdebug
-Raspberry Pi 5
-	aosp_rpi5-trunk_staging-userdebug	aosp_rpi5_tv-trunk_staging-userdebug	aosp_rpi5_car-trunk_staging-userdebug
-
-Load the build environment, select your target, and build the partitions:
-bash
+```bash
 source build/envsetup.sh
-lunch aosp_rpi5_tv-trunk_staging-userdebug
-make bootimage systemimage vendorimage -j"\$(nproc)"
-Use code with caution.
+lunch aosp_rpi5_tv-cp4a-userdebug
+make bootimage systemimage vendorimage "-j$(nproc)"
+```
 
-3. Package the Flashable Raspberry Pi Image
+### 3. Package a flashable Raspberry Pi image
 
-Once the build finishes, run the linked packaging script for your board:
-bash
+After the build finishes, the Raspberry Pi manifests link the board-specific packaging script into the AOSP source root:
+
+```bash
 # Raspberry Pi 4
 ./rpi4-mkimg.sh
 
 # Raspberry Pi 5
 ./rpi5-mkimg.sh
-Use code with caution.
+```
 
-Roadmap for Turnkey Waydroid Images
+## Waydroid Roadmap
 
-To produce and validate a direct Waydroid-compatible container image from this repository, remaining tasks include:
-• Exporting standalone Waydroid-compatible system.img and vendor.img overlays alongside Raspberry Pi hardware images
-• Automated hardware and kernel compatibility checks (binder, ashmem/memfd, and dma-buf / Mesa3D)
-• End-to-end tests for image validation and archive extraction
+Remaining work includes standalone Waydroid system/vendor images, hardware and kernel compatibility checks, and end-to-end image and archive validation.
